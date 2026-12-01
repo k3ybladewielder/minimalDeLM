@@ -28,10 +28,11 @@ Use the `./minimaldelm` wrapper script (no need to type `./.bun/bin/bun run src/
 ### 1. Interactive TUI Mode (`--tui`)
 
 Running `./minimaldelm` in a terminal with no goal (or passing `--tui`) launches the **Algebrica-styled setup & live DeLM panel**:
-- Select **Backend** (`embedded` or `cli`), **Provider** (`openrouter`, `openai`, `anthropic`, `google`, `ollama`, `llamacpp`), and **Model** (including local presets `gemma4`, `mimo-v2.6`, `qwen3.5`, `kimi-k3` or custom IDs).
+- **Step 0 (Overview):** displays the decentralized task-resolution diagram, current release version, and `/help` shortcut.
+- **Configuration First:** select **Backend** (`embedded` or `cli`), **Provider** (`openrouter`, `openai`, `anthropic`, `google`, `ollama`, `llamacpp`), and **Model** (including local presets `gemma4`, `mimo-v2.6`, `qwen3.5`, `kimi-k3` or custom IDs).
 - Enter **`LLM_API_KEY`** with masked input in memory (or reuse the ambient environment variable).
 - Explicitly choose **Sandbox Runtime** in order: **`docker`**, **`podman`**, **`bwrap`**, or **`none`**.
-- Configure `--nagents` (default `3`) and optional `--max-cost-usd`.
+- Configure `--nagents` (default `3`), optional positive `--max-cost-usd`, and finally your **Goal** (with fail-closed HITL rejection on `Esc`).
 
 ```bash
 ./minimaldelm --tui
@@ -99,8 +100,8 @@ For scripts and CI, run in a single non-interactive call:
 | `--cli <tool>` | `pi` | Target CLI binary when `--backend cli` (`pi`, `claude`, `codex`). |
 | `--sandbox <rt>` | `none` | Explicit `bash` sandbox runtime: `docker`, `podman`, `bwrap`, or `none` (fail-closed if missing). |
 | `--sandbox-image <img>` | `alpine:3.20` | Container image used for `docker` or `podman` sandbox. |
-| `--sandbox-workspace <dir>` | `cwd` | Host directory mounted at `/workspace` inside the sandbox. |
-| `--max-cost-usd <usd>` | *(unlimited)* | Global USD spend cap enforced by `TaskWatchdog`. |
+| `--sandbox-workspace <dir>` | `./workspace` | Isolated host directory mounted at `/workspace` (must not contain `--db` or `--mcp`). |
+| `--max-cost-usd <usd>` | *(unlimited)* | Strictly positive global USD spend cap enforced by `TaskWatchdog` (rejects `0`/negative/invalid values). |
 | `--mcp <path>` | *(none)* | Path to `mcp.config.json` defining MCP servers and `allow`/`hitl` policies. |
 | `--db <path>` | `minimaldelm.db` | SQLite database file for the DeLM Board. |
 | `--verify-semantic` | `false` | Enable optional LLM-based semantic verification inside the Admission Gate. |
@@ -125,7 +126,7 @@ By default (`--sandbox none`), `bash` is disabled. When you explicitly pass `--s
   sudo systemctl stop docker
   ```
 - **`podman`:** spawns **1 single minimal rootless container per session** with the same hardened flags, **without requiring a background daemon**.
-- **`bwrap` (`bubblewrap`):** runs each command inside a `bubblewrap` OS namespace jail (`--unshare-all --die-with-parent`), **without requiring any background daemon**.
+- **`bwrap` (`bubblewrap`):** runs each command inside a `bubblewrap` OS namespace jail (`--unshare-all --die-with-parent`) with selective read-only OS binds (no host `/` or `$HOME` exposure), **without requiring any background daemon**.
 - **Fail-closed:** if the chosen runtime binary is not installed (or the Docker daemon is not running), startup fails immediately without falling back to the host.
 - **HITL by default:** `sandbox_bash` requires human approval unless explicitly added to `policy.allow` in `mcp.config.json`.
 
@@ -141,7 +142,7 @@ Unused servers are **not** spawned on startup. To enable specific tools, add the
 
 ## Exporting Production Replays
 
-To turn failed or incomplete runs into deterministic regression fixtures (with `Bearer` / `sk-...` tokens redacted):
+To turn failed or incomplete runs into deterministic regression fixtures (with `Bearer`, `Basic`, `sk-`, `ghp_`, `github_pat_`, `AIza`, `AKIA`, `xox*`, URL credentials, and `key/token/secret/password=...` redacted across tasks, gists, and failure evidence):
 
 ```bash
 ./minimaldelm export-replay minimaldelm.db tests/replays/my-bug.json
