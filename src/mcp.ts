@@ -8,6 +8,7 @@ import { randomUUID, timingSafeEqual } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createInterface } from "node:readline/promises";
 import type { AdmissionGate } from "./admission.ts";
+import type { SandboxRunner } from "./sandbox.ts";
 import type { BoardStore } from "./store.ts";
 import type { McpConfig } from "./types.ts";
 
@@ -54,6 +55,7 @@ export class McpGateway {
   private readonly clients = new Map<string, Client>();
   private readonly tools = new Map<string, DiscoveredMcpTool>();
   private approvalChain: Promise<unknown> = Promise.resolve();
+  private sandbox: SandboxRunner | null = null;
 
   constructor(
     private readonly config: McpConfig,
@@ -79,7 +81,32 @@ export class McpGateway {
     return new McpGateway({ servers: {}, policy: { allow: [], hitl: [] } }, approvalHandler);
   }
 
+  attachSandbox(runner: SandboxRunner): void {
+    if (runner.runtime === "none") return;
+    this.sandbox = runner;
+    const configuredTier = this.getTier("sandbox_bash");
+    const effectiveTier: "allow" | "hitl" = configuredTier === "allow" ? "allow" : "hitl";
+    this.tools.set("sandbox_bash", {
+      fullName: "sandbox_bash",
+      serverName: "sandbox",
+      remoteName: "sandbox_bash",
+      description: `Execute a shell command inside the isolated ${runner.runtime} sandbox (/workspace).`,
+      inputSchema: {
+        type: "object",
+        properties: {
+          command: { type: "string" },
+          timeout_ms: { type: "number" },
+        },
+        required: ["command"],
+      },
+      tier: effectiveTier,
+    });
+  }
+
   getTier(fullName: string): "allow" | "hitl" | "deny" {
+    if (fullName === "sandbox_bash" && this.sandbox && this.sandbox.runtime !== "none") {
+      return this.config.policy.allow.includes("sandbox_bash") ? "allow" : "hitl";
+    }
     if (this.config.policy.allow.includes(fullName)) return "allow";
     if (this.config.policy.hitl.includes(fullName)) return "hitl";
     return "deny";
@@ -167,6 +194,26 @@ export class McpGateway {
           isError: true,
         };
       }
+    }
+
+    if (fullName === "sandbox_bash" && this.sandbox) {
+      const a = (args ?? {}) as { command?: string; timeout_ms?: number };
+      const cmd = String(a.command ?? "").trim();
+      if (!cmd) {
+        return { text: "sandbox_bash requires a non-empty command.", isError: true };
+      }
+      const timeoutMs =
+        typeof a.timeout_ms === "number" && Number.isFinite(a.timeout_ms)
+          ? Math.min(120_000, Math.max(500, a.timeout_ms))
+          : 30_000;
+      const sbRes = await this.sandbox.exec(cmd, timeoutMs);
+      const outText = `exitCode=${sbRes.exitCode}${sbRes.timedOut ? " (TIMED OUT)" : ""}\n${sbRes.output || "(empty)"}`;
+      const ev = store.recordEvidence(taskId, workerId, "sandbox_bash", { command: cmd }, outText);
+      return {
+        text: `${outText}\n\n[evidence_id: ${ev.id}]`,
+        evidenceId: ev.id,
+        isError: sbRes.exitCode !== 0 || sbRes.timedOut,
+      };
     }
 
     const client = this.clients.get(tool.serverName);
