@@ -1,8 +1,11 @@
 import { describe, expect, test } from "bun:test";
 import { AdmissionGate } from "../src/admission.ts";
 import { CliBackend } from "../src/backends/cli.ts";
+import { resolveProviderApiKey } from "../src/backends/embedded.ts";
 import { parseSwarmCliArgs } from "../src/index.ts";
 import { createDelmTools, McpGateway, startBoardMcpServer } from "../src/mcp.ts";
+import { redactSecrets } from "../src/replay.ts";
+import { SandboxRunner } from "../src/sandbox.ts";
 import { BoardStore } from "../src/store.ts";
 import type { SwarmConfig, WorkerBackend } from "../src/types.ts";
 import { runWorkerLoop } from "../src/worker.ts";
@@ -293,6 +296,110 @@ describe("Security Audit Regression Tests", () => {
     } finally {
       await srv.close();
       store.close();
+    }
+  });
+
+  test("Sandbox bwrap avoids --ro-bind / / and CLI defaults workspaceDir away from cwd", () => {
+    const sb = new SandboxRunner({ runtime: "bwrap", workspaceDir: "/tmp/ws-isolated" });
+    const cmd = sb.buildExecCommand("echo ok");
+    for (let i = 0; i < cmd.args.length; i++) {
+      if (cmd.args[i] === "--ro-bind") {
+        expect(cmd.args[i + 1]).not.toBe("/");
+      }
+    }
+    const parsed = parseSwarmCliArgs(["goal"]);
+    expect(parsed.config.sandbox?.workspaceDir).not.toBe(process.cwd());
+  });
+
+  test("parseSwarmCliArgs rejects 0, negative, or malformed --max-cost-usd", () => {
+    expect(() => parseSwarmCliArgs(["--max-cost-usd", "0", "goal"])).toThrow();
+    expect(() => parseSwarmCliArgs(["--max-cost-usd", "-5", "goal"])).toThrow();
+    expect(() => parseSwarmCliArgs(["--max-cost-usd", "0.5O", "goal"])).toThrow();
+    expect(parseSwarmCliArgs(["--max-cost-usd", "1.25", "goal"]).config.maxCostUsd).toBe(1.25);
+  });
+
+  test("AdmissionGate rejects supersedesGistId on pending tasks and already-superseded gists", async () => {
+    const store = new BoardStore(":memory:");
+    const gate = new AdmissionGate(store, { verifySemantic: false });
+    const root = store.createRootTask("Supersede test");
+    store.claimTask("w-1", 10_000);
+    const ev = store.recordEvidence(root.id, "w-1", "test", {}, "evidence ok");
+    const g1 = await gate.evaluate({
+      taskId: root.id,
+      workerId: "w-1",
+      baseSeq: 0,
+      summary: "Initial verified gist",
+      evidenceIds: [ev.id],
+      markDone: true,
+    });
+    expect(g1.admitted).toBe(true);
+    if (!g1.admitted) return;
+
+    // Force status back to pending -> supersede must fail without active lease
+    store.db.query("UPDATE tasks SET status = 'pending', claimed_by = NULL WHERE id = ?").run(root.id);
+    const badPending = await gate.evaluate({
+      taskId: root.id,
+      workerId: "w-2",
+      baseSeq: store.getLatestSeq(),
+      summary: "Hijack pending task via supersede",
+      evidenceIds: [ev.id],
+      supersedesGistId: g1.gist.id,
+    });
+    expect(badPending.admitted).toBe(false);
+
+    // Restore done, supersede once validly, then reject second supersede of already-superseded gist
+    store.db.query("UPDATE tasks SET status = 'done' WHERE id = ?").run(root.id);
+    const g2 = await gate.evaluate({
+      taskId: root.id,
+      workerId: "w-2",
+      baseSeq: store.getLatestSeq(),
+      summary: "Valid correction of done task",
+      evidenceIds: [ev.id],
+      supersedesGistId: g1.gist.id,
+    });
+    expect(g2.admitted).toBe(true);
+    const reuseSuperseded = await gate.evaluate({
+      taskId: root.id,
+      workerId: "w-3",
+      baseSeq: store.getLatestSeq(),
+      summary: "Reuse already superseded gist",
+      evidenceIds: [ev.id],
+      supersedesGistId: g1.gist.id,
+    });
+    expect(reuseSuperseded.admitted).toBe(false);
+    store.close();
+  });
+
+  test("BoardStore.spawnTasks blocks cross-branch depends_on isolation bypass", () => {
+    const store = new BoardStore(":memory:");
+    const root = store.createRootTask("Root");
+    store.spawnTasks(root.id, [
+      { id: "sib-a", goal: "Branch A" },
+      { id: "sib-b", goal: "Branch B" },
+    ]);
+    expect(() =>
+      store.spawnTasks("sib-b", [{ goal: "Probe A", depends_on: ["sib-a"] }]),
+    ).toThrow("outside reachable branch");
+    store.close();
+  });
+
+  test("redactSecrets redacts Bearer, Basic, sk-, ghp_, and URL credentials; local providers ignore LLM_API_KEY", () => {
+    const out = redactSecrets("Authorization: Bearer abc.123 Basic dXNlcjpwYXNz sk-1234567890 ghp_abcdef123456 https://u:secret@host/api");
+    expect(out).not.toContain("abc.123");
+    expect(out).not.toContain("dXNlcjpwYXNz");
+    expect(out).not.toContain("sk-1234567890");
+    expect(out).not.toContain("ghp_abcdef123456");
+    expect(out).not.toContain(":secret@");
+
+    const prev = process.env.LLM_API_KEY;
+    process.env.LLM_API_KEY = "sk-should-not-leak-to-ollama";
+    try {
+      expect(resolveProviderApiKey("ollama")).toBe("local");
+      expect(resolveProviderApiKey("llamacpp")).toBe("local");
+      expect(resolveProviderApiKey("openai")).toBe("sk-should-not-leak-to-ollama");
+    } finally {
+      if (prev === undefined) delete process.env.LLM_API_KEY;
+      else process.env.LLM_API_KEY = prev;
     }
   });
 });

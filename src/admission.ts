@@ -1,5 +1,5 @@
-import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import { resolveProviderApiKey } from "./backends/embedded.ts";
+import { createSwarmModels, resolveModelForRun } from "./providers.ts";
 import type { BoardStore } from "./store.ts";
 import type { Gist } from "./types.ts";
 
@@ -27,7 +27,7 @@ export interface AdmissionOptions {
 }
 
 export class AdmissionGate {
-  private readonly models = builtinModels();
+  private readonly models = createSwarmModels();
 
   constructor(
     private readonly store: BoardStore,
@@ -98,12 +98,18 @@ export class AdmissionGate {
     const leaseExpired = task.lease_expires_at !== null && task.lease_expires_at < Date.now();
     if (req.supersedesGistId) {
       const prev = this.store.db
-        .query("SELECT task_id FROM gists WHERE id = ?")
-        .get(req.supersedesGistId) as { task_id: string } | null;
+        .query("SELECT task_id, status FROM gists WHERE id = ?")
+        .get(req.supersedesGistId) as { task_id: string; status: string } | null;
       if (!prev || prev.task_id !== req.taskId) {
         return { ok: false, reason: `supersedes_gist_id must belong to task ${req.taskId}` };
       }
-      if (task.status === "claimed" && (task.claimed_by !== req.workerId || leaseExpired)) {
+      if (prev.status !== "verified") {
+        return { ok: false, reason: `supersedes_gist_id ${req.supersedesGistId} is not active/verified` };
+      }
+      const allowedStatus =
+        (task.status === "claimed" && task.claimed_by === req.workerId && !leaseExpired) ||
+        task.status === "done";
+      if (!allowedStatus) {
         return { ok: false, reason: `Worker ${req.workerId} does not hold active lease on task ${req.taskId}` };
       }
     } else if (task.status !== "claimed" || task.claimed_by !== req.workerId || leaseExpired) {
@@ -160,7 +166,7 @@ export class AdmissionGate {
   private async checkSemantic(req: PublishGistRequest): Promise<{ ok: true } | { ok: false; reason: string }> {
     const provider = this.options.semanticProvider ?? "openai";
     const modelId = this.options.semanticModel ?? "gpt-4o-mini";
-    const model = this.models.getModel(provider, modelId);
+    const model = resolveModelForRun(this.models, provider, modelId);
     if (!model) {
       return { ok: false, reason: `Semantic verifier model not found: ${provider}/${modelId}` };
     }

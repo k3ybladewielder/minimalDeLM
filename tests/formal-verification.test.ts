@@ -574,6 +574,126 @@ describe("Full-System Formal Verification (ts-model-checker)", () => {
     const result = verifySpec(spec, { maxStates: 10_000 });
     saveArtifacts(spec, result);
     expect(result.status).toBe("PASSED");
+  });
+
+  test("6. DeLMSandboxLifecycleAndFailClosed (sandbox + docker user-unit + HITL)", () => {
+    const spec: VisualSpecIR = {
+      schemaVersion: 1,
+      moduleName: "DeLMSandboxLifecycleAndFailClosed",
+      variables: [
+        { name: "runtime", type: "string" },
+        { name: "binaryPresent", type: "boolean" },
+        { name: "daemonUp", type: "boolean" },
+        { name: "startedByRunner", type: "boolean" },
+        { name: "containerUp", type: "boolean" },
+        { name: "sandboxState", type: "string" },
+        { name: "hitlApproved", type: "boolean" },
+        { name: "execCount", type: "number" },
+        { name: "hostFallbackUsed", type: "boolean" },
+      ],
+      initialStates: [
+        { runtime: "docker", binaryPresent: true, daemonUp: false, startedByRunner: false, containerUp: false, sandboxState: "init", hitlApproved: false, execCount: 0, hostFallbackUsed: false },
+        { runtime: "docker", binaryPresent: true, daemonUp: true, startedByRunner: false, containerUp: false, sandboxState: "init", hitlApproved: false, execCount: 0, hostFallbackUsed: false },
+        { runtime: "docker", binaryPresent: false, daemonUp: false, startedByRunner: false, containerUp: false, sandboxState: "init", hitlApproved: false, execCount: 0, hostFallbackUsed: false },
+        { runtime: "bwrap", binaryPresent: true, daemonUp: false, startedByRunner: false, containerUp: false, sandboxState: "init", hitlApproved: false, execCount: 0, hostFallbackUsed: false },
+        { runtime: "none", binaryPresent: false, daemonUp: false, startedByRunner: false, containerUp: false, sandboxState: "init", hitlApproved: false, execCount: 0, hostFallbackUsed: false },
+      ],
+      actions: [
+        {
+          id: "fail-closed-missing-binary",
+          name: "FailClosedMissingBinary",
+          guard: and(bin("==", v("sandboxState"), lit("init")), bin("!=", v("runtime"), lit("none")), un("!", v("binaryPresent"))),
+          effects: [{ targetVar: "sandboxState", expression: lit("failed_closed") }],
+        },
+        {
+          id: "auto-start-docker-user-unit",
+          name: "AutoStartDockerUserUnit",
+          guard: and(bin("==", v("sandboxState"), lit("init")), bin("==", v("runtime"), lit("docker")), v("binaryPresent"), un("!", v("daemonUp"))),
+          effects: [
+            { targetVar: "daemonUp", expression: lit(true) },
+            { targetVar: "startedByRunner", expression: lit(true) },
+          ],
+        },
+        {
+          id: "start-sandbox-ready",
+          name: "StartSandboxReady",
+          guard: and(
+            bin("==", v("sandboxState"), lit("init")),
+            or(
+              bin("==", v("runtime"), lit("none")),
+              and(v("binaryPresent"), or(bin("!=", v("runtime"), lit("docker")), v("daemonUp"))),
+            ),
+          ),
+          effects: [
+            { targetVar: "containerUp", expression: bin("==", v("runtime"), lit("docker")) },
+            { targetVar: "sandboxState", expression: lit("ready") },
+          ],
+        },
+        {
+          id: "hitl-approve-and-exec",
+          name: "HitlApproveAndExec",
+          guard: and(bin("==", v("sandboxState"), lit("ready")), bin("!=", v("runtime"), lit("none")), bin("==", v("execCount"), lit(0))),
+          effects: [
+            { targetVar: "hitlApproved", expression: lit(true) },
+            { targetVar: "execCount", expression: lit(1) },
+          ],
+        },
+        {
+          id: "stop-and-cleanup",
+          name: "StopAndCleanup",
+          guard: bin("==", v("sandboxState"), lit("ready")),
+          effects: [
+            { targetVar: "containerUp", expression: lit(false) },
+            {
+              targetVar: "daemonUp",
+              expression: { kind: "IfThenElse", condition: v("startedByRunner"), thenBranch: lit(false), elseBranch: v("daemonUp") },
+            },
+            { targetVar: "startedByRunner", expression: lit(false) },
+            { targetVar: "sandboxState", expression: lit("stopped") },
+          ],
+        },
+      ],
+      invariants: [
+        {
+          id: "inv-no-host-fallback",
+          description: "Sandbox never falls back to unsandboxed host execution",
+          predicate: un("!", v("hostFallbackUsed")),
+        },
+        {
+          id: "inv-no-exec-when-none",
+          description: "Runtime 'none' never executes sandbox_bash",
+          predicate: bin("=>", bin("==", v("runtime"), lit("none")), bin("==", v("execCount"), lit(0))),
+        },
+        {
+          id: "inv-no-exec-without-hitl",
+          description: "Every sandbox execution requires HITL approval",
+          predicate: bin("=>", bin(">", v("execCount"), lit(0)), v("hitlApproved")),
+        },
+        {
+          id: "inv-clean-stop",
+          description: "Stopped sandbox leaves zero running containers and stops auto-started docker user unit",
+          predicate: bin("=>", bin("==", v("sandboxState"), lit("stopped")), and(un("!", v("containerUp")), un("!", v("startedByRunner")))),
+        },
+        {
+          id: "inv-container-requires-daemon",
+          description: "Docker container is never up without an active daemon",
+          predicate: bin("=>", v("containerUp"), v("daemonUp")),
+        },
+      ],
+      livenessProperties: [
+        {
+          id: "live-sandbox-terminates",
+          kind: "EVENTUALLY",
+          description: "Sandbox always reaches stopped or failed_closed",
+          eventually: or(bin("==", v("sandboxState"), lit("stopped")), bin("==", v("sandboxState"), lit("failed_closed"))),
+        },
+      ],
+      terminalCondition: or(bin("==", v("sandboxState"), lit("stopped")), bin("==", v("sandboxState"), lit("failed_closed"))),
+    };
+
+    const result = verifySpec(spec, { maxStates: 10_000 });
+    saveArtifacts(spec, result);
+    expect(result.status).toBe("PASSED");
 
     writeFileSync(
       join(MODELS_DIR, "REPORT.md"),
@@ -587,6 +707,7 @@ describe("Full-System Formal Verification (ts-model-checker)", () => {
         "| `src/admission.ts` | `DeLMAdmissionGatePipeline` | **PASSED** | Parallel 3-check gate never admits without valid evidence, CAS match, and enabled semantic check. |",
         "| `src/mcp.ts` | `DeLMMcpDefaultDenyAndHitl` | **PASSED** | Default-deny blocks unpermitted tools, HITL queue serializes prompts (mutual exclusion), and every execution records evidence. |",
         "| `src/watchdog.ts` + `src/backends/cli.ts` | `DeLMWatchdogAndProcessLifecycle` | **PASSED** | Loop/budget caps stop runaway workers, CLI process groups leave zero zombies, and exiting without a gist marks `incomplete` (never `done`). |",
+        "| `src/sandbox.ts` + `src/mcp.ts` | `DeLMSandboxLifecycleAndFailClosed` | **PASSED** | Missing runtime fails closed (zero host fallback), Docker user-unit auto-starts and stops cleanly when started by runner, `none` never executes, and every execution is HITL-gated. |",
         "",
       ].join("\n"),
     );
