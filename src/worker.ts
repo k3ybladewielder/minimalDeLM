@@ -50,6 +50,9 @@ export async function runWorkerLoop(params: {
     if (store.getTotalTokensUsed() >= config.maxTotalTokens) {
       break;
     }
+    if (config.maxCostUsd !== undefined && store.getTotalCostUsd() >= config.maxCostUsd) {
+      break;
+    }
 
     const claimed = store.claimTask(workerId, config.leaseMs);
     if (!claimed) {
@@ -73,10 +76,13 @@ export async function runWorkerLoop(params: {
       stallMs: config.stallMs,
       loopThreshold: config.loopThreshold,
       maxTotalTokens: config.maxTotalTokens,
+      maxCostUsd: config.maxCostUsd,
     });
     watchdog.start();
 
     const startedAt = Date.now();
+    let streamedTokens = 0;
+    let streamedCostUsd = 0;
     try {
       const res = await backend.runTask({
         workerId,
@@ -87,9 +93,22 @@ export async function runWorkerLoop(params: {
         onActivity: () => watchdog.recordActivity(),
         onToolCall: (name, args) => watchdog.recordToolCall(name, args),
         onToolError: (name, err) => watchdog.recordToolError(name, err),
+        onUsage: (delta) => {
+          if (delta.tokens && delta.tokens > 0) {
+            streamedTokens += delta.tokens;
+            store.addTaskTokens(task.id, delta.tokens);
+          }
+          if (delta.costUsd && delta.costUsd > 0) {
+            streamedCostUsd += delta.costUsd;
+            store.addTaskCost(task.id, delta.costUsd);
+          }
+        },
       });
 
-      store.addTaskTokens(task.id, res.tokensUsed);
+      const remTokens = Math.max(0, res.tokensUsed - streamedTokens);
+      if (remTokens > 0) store.addTaskTokens(task.id, remTokens);
+      const remCost = Math.max(0, (res.costUsd ?? 0) - streamedCostUsd);
+      if (remCost > 0) store.addTaskCost(task.id, remCost);
       const current = store.getTask(task.id);
       if (current && current.status === "claimed" && current.claimed_by === workerId) {
         // Vigia rule: exiting without publishing a verified gist is 'incomplete', never 'done'

@@ -1,3 +1,5 @@
+import type { SandboxRuntime } from "./sandbox.ts";
+
 export type TaskStatus = "pending" | "claimed" | "done" | "incomplete" | "failed";
 
 export interface Task {
@@ -14,6 +16,7 @@ export interface Task {
   max_attempts: number;
   duration_ms: number | null;
   tokens_used: number;
+  cost_usd: number;
   created_at: number;
   updated_at: number;
 }
@@ -70,13 +73,20 @@ export interface SwarmConfig {
   stallMs: number;
   loopThreshold: number;
   maxTotalTokens: number;
+  maxCostUsd?: number;
   verifySemantic: boolean;
   backend: BackendConfig;
   mcpConfigPath?: string;
+  sandbox?: {
+    runtime: SandboxRuntime;
+    workspaceDir: string;
+    image?: string;
+  };
 }
 
 export interface WorkerRunResult {
   tokensUsed: number;
+  costUsd?: number;
   abortedReason?: string;
 }
 
@@ -90,5 +100,6 @@ export interface WorkerBackend {
     onActivity: () => void;
     onToolCall: (toolName: string, args: unknown) => void;
     onToolError: (toolName: string, errorText: string) => void;
+    onUsage?: (delta: { tokens?: number; costUsd?: number }) => void;
   }): Promise<WorkerRunResult>;
 }

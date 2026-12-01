@@ -86,6 +86,7 @@ export class CliBackend implements WorkerBackend {
     onActivity: () => void;
     onToolCall: (toolName: string, args: unknown) => void;
     onToolError: (toolName: string, errorText: string) => void;
+    onUsage?: (delta: { tokens?: number; costUsd?: number }) => void;
   }): Promise<WorkerRunResult> {
     const runDir = mkdtempSync(join(tmpdir(), "minimaldelm-cli-"));
     let scopedToken: string | undefined;
@@ -200,8 +201,10 @@ export class CliBackend implements WorkerBackend {
               if (evt.is_error === true && typeof evt.error === "string") {
                 params.onToolError(String(evt.tool_name ?? "cli"), evt.error);
               }
-              if (typeof evt.total_tokens === "number") {
-                tokensUsed = Math.max(tokensUsed, evt.total_tokens);
+              if (typeof evt.total_tokens === "number" && Number.isFinite(evt.total_tokens) && evt.total_tokens > tokensUsed) {
+                const delta = evt.total_tokens - tokensUsed;
+                tokensUsed = evt.total_tokens;
+                params.onUsage?.({ tokens: delta });
               }
             } catch {
               // Non-JSON line; still counts as activity
