@@ -10,6 +10,8 @@ node_modules/
 *.db
 *.db-wal
 *.db-shm
+replay.json
+*.replay.json
 
 # Local ideation docs & formal model-checker artifacts
 .docs/
@@ -21,5 +23,7 @@ coverage/
 *.log
 .DS_Store
 
-# Reference clone
-orquestra/
+# benchmarks
+.*/
+.*/.*/
+.*/.*/.*/
