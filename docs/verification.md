@@ -15,7 +15,7 @@
 ```
 
 * **TypeScript (`tsc --noEmit`):** 0 errors
-* **Test Suite (`bun test`):** 46/46 passing (1,326 assertions across 10 files)
+* **Test Suite (`bun test`):** 54/54 passing (1,321 assertions across 10 files)
 
 ---
 
@@ -38,26 +38,28 @@
 
 4. **TUI & Headless / JSON Modes (`tests/tui-headless.test.ts`):**
    * `--headless`, `--json`, `--tui`, and `--auto-approve-hitl` flag parsing.
-   * Fail-closed HITL handler in headless mode.
-   * Algebrica dot navigation and live DeLM swarm snapshot rendering.
+   * Fail-closed HITL handler in headless mode and TUI cancel (`Esc`) fail-closed rejection.
+   * Algebrica dot navigation, `/help` command summary, Step 0 decentralized workflow intro card (dynamic release version), and live DeLM swarm snapshot rendering.
 
 5. **Context Rot Compaction & Replays (`tests/replays/replay.test.ts`):**
    * `compactAgentMessages` preserving initial prompt, cited `evidence_ids`, and tail messages.
-   * `exportReplayFromDb` secret redaction (`Bearer`, `sk-...`) and `replayFixture` verification.
+   * `exportReplayFromDb` secret redaction (`Bearer`, `Basic`, `sk-`, `ghp_`, `github_pat_`, `AIza`, `AKIA`, `xox*`, URL credentials, `key/token/secret/password=...`) across tasks, gists, and failure evidence, plus `replayFixture` verification.
 
 6. **General-Purpose E2E Scenarios (`tests/e2e.test.ts`):**
    * Research & Comparative Matrix (3 parallel role-free agents), Log/Ticket Triage + HITL, Documentation Audit with paginated `unfold_evidence` + `contested` propagation, and HTTP Board MCP Server Bearer auth.
 
 7. **Security Audit Regressions (`tests/security.test.ts`):**
    * Failure evidence rejection, sibling branch isolation, scoped Bearer token session binding (`403`), lease ownership & expiry checks, self-attestation blocking, and cyclic `depends_on` termination.
+   * Selective `bwrap` `--ro-bind` (no host `/` or `$HOME`), isolated default `./workspace`, strict `--max-cost-usd` rejection (`0`, negative, malformed), `supersedesGistId` validation (`pending` / already-`superseded`), `spawnTasks` cross-branch `depends_on` blocking, and `ollama`/`llamacpp` key isolation.
 
 8. **Property-Based Testing (`tests/properties.test.ts` with `fast-check`):**
    * Task conservation, LPT weight ordering, strict default-deny, and monotonic `seq`.
 
 9. **Formal Verification (`tests/formal-verification.test.ts` with `@ts-model-checker/core`):**
-   Five TLA+-style state-space models verified (`PASSED`) for Safety (`□P`) and Liveness (`◇P`):
+   Six TLA+-style state-space models verified (`PASSED`) for Safety (`□P`) and Liveness (`◇P`):
    * `DeLMAtomicClaimAndConvergence`
    * `DeLMOptimisticConcurrency`
    * `DeLMAdmissionGatePipeline`
    * `DeLMMcpDefaultDenyAndHitl`
    * `DeLMWatchdogAndProcessLifecycle`
+   * `DeLMSandboxLifecycleAndFailClosed`

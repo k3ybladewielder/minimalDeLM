@@ -78,7 +78,7 @@ describe("Fase C: Algebrica TUI & Headless / JSON Mode", () => {
   test("formatTuiIntro presents minimalDeLM card and introduces configuration steps", () => {
     const intro = formatTuiIntro("/home/user/minimalDeLM");
     const release = resolveReleaseVersion();
-    expect(release).toBe("1.0.0");
+    expect(release).toMatch(/^\d+\.\d+\.\d+/);
     expect(intro).toContain("minimalDeLM");
     expect(intro).toContain(release);
     expect(intro).toContain("Overview");
