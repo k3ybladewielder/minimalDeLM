@@ -6,6 +6,7 @@ export interface WatchdogConfig {
   stallMs: number;
   loopThreshold: number;
   maxTotalTokens: number;
+  maxCostUsd?: number;
 }
 
 export class TaskWatchdog {
@@ -45,6 +46,10 @@ export class TaskWatchdog {
       }
       if (this.store.getTotalTokensUsed() > this.config.maxTotalTokens) {
         this.abort(`Global token budget exceeded (${this.config.maxTotalTokens})`);
+        return;
+      }
+      if (this.config.maxCostUsd !== undefined && this.store.getTotalCostUsd() >= this.config.maxCostUsd) {
+        this.abort(`Global cost budget exceeded ($${this.config.maxCostUsd.toFixed(4)})`);
         return;
       }
       this.store.renewLease(this.taskId, this.workerId, this.config.leaseMs);

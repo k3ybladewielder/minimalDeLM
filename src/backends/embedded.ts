@@ -1,18 +1,20 @@
 import { Agent } from "@earendil-works/pi-agent-core";
-import { builtinModels } from "@earendil-works/pi-ai/providers/all";
 import type { AdmissionGate } from "../admission.ts";
+import { compactAgentMessages } from "../compaction.ts";
 import { createDelmTools, type McpGateway } from "../mcp.ts";
+import { createSwarmModels, resolveModelForRun } from "../providers.ts";
 import type { BoardStore } from "../store.ts";
 import type { BackendConfig, Task, WorkerBackend, WorkerRunResult } from "../types.ts";
 
 export function resolveProviderApiKey(provider: string): string | undefined {
+  if (provider === "ollama" || provider === "llamacpp") return "local";
   if (process.env.LLM_API_KEY) return process.env.LLM_API_KEY;
   const normalized = `${provider.toUpperCase().replace(/[^A-Z0-9]/g, "_")}_API_KEY`;
   return process.env[normalized] ?? (provider === "google" ? process.env.GEMINI_API_KEY : undefined);
 }
 
 export class EmbeddedBackend implements WorkerBackend {
-  private readonly models = builtinModels();
+  private readonly models = createSwarmModels();
 
   constructor(
     private readonly store: BoardStore,
@@ -30,10 +32,11 @@ export class EmbeddedBackend implements WorkerBackend {
     onActivity: () => void;
     onToolCall: (toolName: string, args: unknown) => void;
     onToolError: (toolName: string, errorText: string) => void;
+    onUsage?: (delta: { tokens?: number; costUsd?: number }) => void;
   }): Promise<WorkerRunResult> {
     const provider = this.config.provider ?? "openai";
     const modelId = this.config.model ?? "gpt-4o-mini";
-    const model = this.models.getModel(provider, modelId);
+    const model = resolveModelForRun(this.models, provider, modelId);
     if (!model) {
       throw new Error(`EmbeddedBackend: unknown model ${provider}/${modelId}`);
     }
@@ -54,12 +57,14 @@ export class EmbeddedBackend implements WorkerBackend {
     const mcpTools = this.mcp.toAgentTools(this.store, params.workerId, params.task.id);
 
     let tokensUsed = 0;
+    let costUsd = 0;
     let turns = 0;
     const maxTurns = this.config.maxTurnsPerTask ?? 20;
 
     const agent = new Agent({
       streamFn: (m, ctx, opts) => this.models.streamSimple(m, ctx, opts),
       getApiKey: (prov) => resolveProviderApiKey(prov),
+      transformContext: async (msgs) => compactAgentMessages(msgs),
       initialState: {
         systemPrompt: params.systemPrompt,
         model,
@@ -79,7 +84,13 @@ export class EmbeddedBackend implements WorkerBackend {
       },
       finishTurn: async (turnCtx) => {
         turns += 1;
-        tokensUsed += turnCtx.message.usage?.totalTokens ?? 0;
+        const turnTokens = turnCtx.message.usage?.totalTokens ?? 0;
+        const turnCost = turnCtx.message.usage?.cost?.total ?? 0;
+        tokensUsed += turnTokens;
+        costUsd += turnCost;
+        if (turnTokens > 0 || turnCost > 0) {
+          params.onUsage?.({ tokens: turnTokens, costUsd: turnCost });
+        }
         params.onActivity();
         if (turns >= maxTurns) {
           return { action: "stop" } as unknown as undefined;
@@ -107,6 +118,7 @@ export class EmbeddedBackend implements WorkerBackend {
 
     return {
       tokensUsed,
+      costUsd,
       abortedReason: params.signal.aborted ? String(params.signal.reason ?? "aborted") : errMsg,
     };
   }

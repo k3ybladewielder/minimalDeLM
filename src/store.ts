@@ -37,6 +37,7 @@ export class BoardStore {
         max_attempts INTEGER NOT NULL DEFAULT 3,
         duration_ms INTEGER,
         tokens_used INTEGER DEFAULT 0,
+        cost_usd REAL NOT NULL DEFAULT 0,
         created_at INTEGER NOT NULL,
         updated_at INTEGER NOT NULL
       );
@@ -63,6 +64,11 @@ export class BoardStore {
         created_at INTEGER NOT NULL
       );
     `);
+
+    const cols = this.db.query("PRAGMA table_info(tasks)").all() as { name: string }[];
+    if (!cols.some((c) => c.name === "cost_usd")) {
+      this.db.exec("ALTER TABLE tasks ADD COLUMN cost_usd REAL NOT NULL DEFAULT 0;");
+    }
   }
 
   onWakeup(fn: () => void): () => void {
@@ -143,25 +149,35 @@ export class BoardStore {
     if (!Array.isArray(subtasks) || subtasks.length === 0 || subtasks.length > 50) {
       throw new Error("subtasks must be a non-empty array of at most 50 items");
     }
-    const countRow = this.db.query("SELECT COUNT(*) AS cnt FROM tasks").get() as { cnt: number };
-    if (countRow.cnt + subtasks.length > 500) {
-      throw new Error("Board task limit (500) exceeded");
-    }
     const now = Date.now();
     const created: Task[] = [];
+    const prepared = subtasks.map((sub) => ({
+      sub,
+      id: sub.id ?? `t-${randomUUID().slice(0, 8)}`,
+    }));
+    const batchIds = new Set(prepared.map((p) => p.id));
     const insert = this.db.query(
       `INSERT INTO tasks (id, parent_id, goal, criteria, status, weight, depends_on, created_at, updated_at)
        VALUES (?, ?, ?, ?, 'pending', ?, ?, ?, ?)`,
     );
 
     const tx = this.db.transaction(() => {
-      for (const sub of subtasks) {
-        const id = sub.id ?? `t-${randomUUID().slice(0, 8)}`;
+      const countRow = this.db.query("SELECT COUNT(*) AS cnt FROM tasks").get() as { cnt: number };
+      if (countRow.cnt + subtasks.length > 500) {
+        throw new Error("Board task limit (500) exceeded");
+      }
+      const allowedDeps = this.collectReachableTaskIds(parentId);
+      for (const { sub, id } of prepared) {
         const rawWeight = Number(sub.weight ?? 2);
         const weight = rawWeight === 1 || rawWeight === 3 ? rawWeight : 2;
         const depsArr = Array.isArray(sub.depends_on) ? sub.depends_on.map(String) : [];
         if (depsArr.includes(id)) {
           throw new Error(`Task ${id} cannot depend on itself`);
+        }
+        for (const dep of depsArr) {
+          if (!allowedDeps.has(dep) && !batchIds.has(dep)) {
+            throw new Error(`Dependency ${dep} is outside reachable branch of ${parentId}`);
+          }
         }
         const deps = JSON.stringify(depsArr);
         const goal = String(sub.goal ?? "").slice(0, 4_000);
@@ -295,7 +311,13 @@ export class BoardStore {
         if (prev.task_id !== params.taskId) {
           throw new Error(`supersedes_gist_id ${params.supersedesGistId} does not belong to task ${params.taskId}`);
         }
-        if (task.status === "claimed" && (task.claimed_by !== params.workerId || leaseExpired)) {
+        if (prev.status !== "verified") {
+          throw new Error(`supersedes_gist_id ${params.supersedesGistId} is not active/verified`);
+        }
+        const allowedStatus =
+          (task.status === "claimed" && task.claimed_by === params.workerId && !leaseExpired) ||
+          task.status === "done";
+        if (!allowedStatus) {
           throw new Error(`Worker ${params.workerId} does not hold active lease on task ${params.taskId}`);
         }
       } else {
@@ -417,6 +439,16 @@ export class BoardStore {
     this.db.query("UPDATE tasks SET tokens_used = tokens_used + ? WHERE id = ?").run(Math.floor(tokensUsed), taskId);
   }
 
+  addTaskCost(taskId: string, costUsd: number): void {
+    if (!Number.isFinite(costUsd) || costUsd <= 0) return;
+    this.db.query("UPDATE tasks SET cost_usd = cost_usd + ? WHERE id = ?").run(costUsd, taskId);
+  }
+
+  getTotalCostUsd(): number {
+    const row = this.db.query("SELECT COALESCE(SUM(cost_usd), 0) AS total FROM tasks").get() as { total: number };
+    return row.total;
+  }
+
   renewLease(taskId: string, workerId: string, leaseMs: number): void {
     const now = Date.now();
     this.db
@@ -528,6 +560,7 @@ export class BoardStore {
       max_attempts: row.max_attempts as number,
       duration_ms: (row.duration_ms as number | null) ?? null,
       tokens_used: (row.tokens_used as number) ?? 0,
+      cost_usd: (row.cost_usd as number) ?? 0,
       created_at: row.created_at as number,
       updated_at: row.updated_at as number,
     };
